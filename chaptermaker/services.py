@@ -90,7 +90,8 @@ class Audiobookshelf:
         if not found:
             return False
         item = f"/api/items/{found[0]}"
-        self._call(item + "/scan", {})
+        if path not in self._books:      # The server cannot read a single book again that is only a file.
+            self._call(item + "/scan", {})
         shown = self._call(item)["media"]["chapters"]
         if len(shown) != len(chapters) or any(abs(theirs["start"] - start) > 1 or theirs["title"] != title
                                               for theirs, (start, title) in zip(shown, chapters)):

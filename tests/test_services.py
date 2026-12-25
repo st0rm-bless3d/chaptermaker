@@ -49,10 +49,12 @@ def shelf(serve, chapters, posted):
             return {"results": [
                 {"id": "one", "path": "/data/fiction/Author/Title", "relPath": "Author/Title", "media": {"numChapters": len(chapters)}},
                 {"id": "two", "path": "/data/fiction/Loose.mp3", "relPath": "Loose.mp3", "media": {"numChapters": 1}}]}
+        if path == "/api/items/two/scan":
+            return 500, {}, {}
         if method == "POST":
             posted.append((path, json.loads(body)))
             return "OK"
-        assert path == "/api/items/one"
+        assert path in ("/api/items/one", "/api/items/two")
         return {"media": {"chapters": chapters}}
     return Audiobookshelf(serve(answer), "secret")
 
@@ -64,6 +66,12 @@ def test_the_server_shows_the_new_chapters(serve):
     assert posted == [("/api/items/one/scan", {}), ("/api/items/one/chapters", {"chapters": [
         {"id": 0, "start": 0.0, "end": 60.5, "title": "One"}, {"id": 1, "start": 60.5, "end": 100.0, "title": "Two"}]})]
     assert server.chapters("Author/Title/book.mp3") == 2
+
+
+def test_a_book_that_is_only_a_file_gets_its_chapters_without_a_scan(serve):
+    posted = []
+    assert shelf(serve, [{"start": 0, "title": "Whole book"}], posted).show("Loose.mp3", [(0.0, "One"), (60.5, "Two")], 100.0)
+    assert [path for path, _ in posted] == ["/api/items/two/chapters"]
 
 
 def test_chapters_that_the_server_read_itself_are_left_alone(serve):
