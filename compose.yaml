@@ -1,0 +1,14 @@
+services:
+  chaptermaker:
+    image: ghcr.io/st0rm-bless3d/chaptermaker:latest
+    container_name: chaptermaker
+    restart: unless-stopped
+    user: "1000:1000"                 # the owner of your audiobooks
+    environment:
+      TZ: America/New_York
+      # Leave these out if you do not use Audiobookshelf.
+      AUDIOBOOKSHELF_URL: http://audiobookshelf
+      AUDIOBOOKSHELF_TOKEN: your-api-key
+    volumes:
+      - /path/to/audiobooks:/audiobooks
+      - ./chaptermaker:/state         # must exist and belong to the same user

@@ -1,0 +1,106 @@
+import subprocess
+
+import numpy as np
+import pytest
+from conftest import save, speech
+from mutagen import File
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, COMM, ID3, PRIV, TIT2, TXXX
+from mutagen.mp4 import MP4, MP4Cover
+
+from chaptermaker import write
+from chaptermaker.book import probe
+
+CHAPTERS = [(0.0, "Opening"), (9.75, "One: “Été” = 1; #2 \\ 3"), (20.5, "Two, a much longer title than the others"), (30.62, "3")]
+
+
+def times(path):
+    return [(round(start, 2), title) for start, title in probe(path).chapters]
+
+
+@pytest.fixture(scope="module")
+def jpeg(tmp_path_factory):
+    path = tmp_path_factory.mktemp("cover") / "cover.jpg"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32", "-frames:v", "1", str(path)], check=True)
+    return path.read_bytes()
+
+
+def with_tags(path, jpeg):
+    """Tags that programs often lose: private ones, unusual names and the cover."""
+    if path.suffix == ".mp3":
+        tags = ID3()
+        for tag in (TIT2(encoding=3, text="A Book"), TXXX(encoding=3, desc="ASIN", text="B000000001"), PRIV(owner="me", data=b"\0\1"),
+                    COMM(encoding=3, lang="eng", desc="", text="A comment"), APIC(encoding=0, mime="image/jpeg", type=3, desc="", data=jpeg)):
+            tags.add(tag)
+        tags.save(path, v2_version=3)
+    elif path.suffix in (".m4b", ".m4a"):
+        tags = MP4(path)
+        tags["\xa9nam"], tags["----:com.apple.iTunes:ASIN"], tags["covr"] = "A Book", b"B000000001", [MP4Cover(jpeg, MP4Cover.FORMAT_JPEG)]
+        tags.save()
+    else:
+        tags = File(path)
+        tags["title"], tags["asin"] = "A Book", "B000000001"
+        if isinstance(tags, FLAC):
+            cover = Picture()
+            cover.data, cover.type, cover.mime = jpeg, 3, "image/jpeg"
+            tags.add_picture(cover)
+        tags.save()
+    return path
+
+
+def other_tags(path):
+    if path.suffix == ".mp3":
+        return {key: repr(value) for key, value in ID3(path, translate=False).items() if key[:4] not in ("CHAP", "CTOC")}
+    return {key: repr(value) for key, value in File(path).tags.items() if not key.lower().startswith("chapter")}
+
+
+@pytest.mark.parametrize("name, options", [
+    ("book.mp3", ["-b:a", "48k"]), ("book.m4b", ["-b:a", "48k", "-f", "ipod"]), ("book.m4a", ["-b:a", "48k"]),
+    ("book.opus", ["-b:a", "32k"]), ("book.ogg", ["-c:a", "libvorbis"]), ("book.flac", [])])
+def test_chapters_go_in_and_out_and_nothing_else_changes(tmp_path, jpeg, name, options):
+    path = with_tags(save(tmp_path / name, speech(40), *options), jpeg)
+    path.chmod(0o640)
+    tags, sound, length = other_tags(path), write._sound(path), probe(path).length
+    write.write(path, CHAPTERS, length)
+    assert times(path) == CHAPTERS
+    assert (other_tags(path), write._sound(path)) == (tags, sound)
+    assert path.stat().st_mode & 0o777 == 0o640 and [item.name for item in tmp_path.iterdir()] == [name]
+    write.write(path, CHAPTERS[:2], length)
+    assert times(path) == CHAPTERS[:2]
+    write.write(path, [], length)
+    assert (times(path), other_tags(path), write._sound(path)) == ([], tags, sound)
+
+
+def test_a_file_without_any_tags(tmp_path):
+    path = save(tmp_path / "book.mp3", speech(40), "-b:a", "48k", "-id3v2_version", "0", "-write_id3v1", "0")
+    write.write(path, CHAPTERS, 40)
+    assert times(path) == CHAPTERS
+
+
+def test_a_copy_that_sounds_different_is_thrown_away(tmp_path, monkeypatch):
+    path = save(tmp_path / "book.mp3", speech(40), "-b:a", "48k")
+    before = path.read_bytes()
+    real = write._mp3
+    monkeypatch.setattr(write, "_mp3", lambda old, new, *rest: (real(old, new, *rest), new.write_bytes(new.read_bytes()[:-5000])))
+    with pytest.raises(write.NotWritten, match="sound"):
+        write.write(path, CHAPTERS, 40)
+    assert path.read_bytes() == before and len(list(tmp_path.iterdir())) == 1
+
+
+def test_many_chapters(tmp_path):
+    path = save(tmp_path / "book.mp3", speech(310), "-b:a", "32k")
+    chapters = [(float(number), f"Chapter {number}") for number in range(300)]
+    write.write(path, chapters, 310)
+    assert times(path) == chapters
+
+
+@pytest.mark.parametrize("name, options", [("book.wav", []), ("book.mp3", ["-b:a", "64k"]), ("book.aac", ["-b:a", "48k"])])
+def test_an_m4b_replaces_the_book_and_the_original_can_be_kept(tmp_path, jpeg, name, options):
+    path = save(tmp_path / "library" / name, speech(40), *options, "-metadata", "title=A Book")
+    (path.parent / "cover.jpg").write_bytes(jpeg)
+    new = write.convert(path, CHAPTERS, probe(path), tmp_path / "originals")
+    assert (new.name, times(new), MP4(new)["covr"]) == ("book.m4b", CHAPTERS, [jpeg])
+    assert not path.exists() and (tmp_path / "originals" / name).is_file()
+    with pytest.raises(write.NotWritten, match="exists"):
+        write.convert(save(path, speech(40), *options), CHAPTERS, probe(path), None)
+    assert path.exists() and np.isclose(probe(new).length, 40, atol=0.2)
