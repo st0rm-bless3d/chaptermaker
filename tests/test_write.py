@@ -71,6 +71,32 @@ def test_chapters_go_in_and_out_and_nothing_else_changes(tmp_path, jpeg, name, o
     assert (times(path), other_tags(path), write._sound(path)) == ([], tags, sound)
 
 
+def test_mp3_sound_under_an_m4b_name(tmp_path):
+    path = save(tmp_path / "book.mp3", speech(40), "-b:a", "48k").rename(tmp_path / "book.m4b")
+    sound = write._sound(path)
+    write.write(path, CHAPTERS, 40)
+    assert times(path) == CHAPTERS and probe(path).container == "mp3" and write._sound(path) == sound
+    write.write(path, [], 40)
+    assert times(path) == [] and write._sound(path) == sound
+    assert [item.name for item in tmp_path.iterdir()] == ["book.m4b"]
+
+
+def test_opus_behind_an_id3_tag(tmp_path):
+    path = save(tmp_path / "book.opus", speech(40), "-b:a", "32k")
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text="A Book"))
+    tags.save(tmp_path / "front")
+    front = (tmp_path / "front").read_bytes()
+    path.write_bytes(front + path.read_bytes())
+    (tmp_path / "front").unlink()
+    sound = write._sound(path)
+    for chapters in (CHAPTERS, CHAPTERS[:2], []):
+        write.write(path, chapters, 40)
+        assert times(path) == chapters and write._sound(path) == sound
+        assert path.read_bytes().startswith(front + b"OggS")
+    assert [item.name for item in tmp_path.iterdir()] == ["book.opus"]
+
+
 def test_a_file_without_any_tags(tmp_path):
     path = save(tmp_path / "book.mp3", speech(40), "-b:a", "48k", "-id3v2_version", "0", "-write_id3v1", "0")
     write.write(path, CHAPTERS, 40)

@@ -48,7 +48,8 @@ Measured on 223 books of a private library, each one file without chapters:
 ## What happens to your files
 
 - The chapters go into the file: MP3, M4B, M4A, Opus, Ogg Vorbis and FLAC. The sound
-  is copied, not converted.
+  is copied, not converted. A file is read by what it holds, so MP3 sound under an M4B
+  name and an Opus file with an ID3 tag in front work too.
 - All work happens on a copy beside the book. It replaces the book only after the
   checksum of its sound is the same and its chapters have been read back.
 - With [Audiobookshelf](https://www.audiobookshelf.org) connected, the chapters

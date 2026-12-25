@@ -92,8 +92,28 @@ def _mp3(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         shutil.copyfileobj(source, copy, 1 << 20)
 
 
+def _id3_in_front(path: Path) -> bytes:
+    """An ID3 tag that some program put in front of an Ogg file, or nothing."""
+    with open(path, "rb") as source:
+        head = source.read(10)
+        if len(head) < 10 or head[:3] != b"ID3":
+            return b""
+        size = 10 + sum(byte << shift for byte, shift in zip(head[6:], (21, 14, 7, 0))) + (10 if head[5] & 0x10 else 0)
+        source.seek(0)
+        front = source.read(size)
+        return front if source.read(4) == b"OggS" else b""
+
+
+def _copy(path: Path, new: Path, start: int = 0, front: bytes = b"") -> None:
+    with open(path, "rb") as source, open(new, "wb") as copy:
+        copy.write(front)
+        source.seek(start)
+        shutil.copyfileobj(source, copy, 1 << 20)
+
+
 def _tagged(path: Path, new: Path, chapters: Chapters, length: float) -> None:
-    shutil.copyfile(path, new)
+    front = _id3_in_front(path)             # the tag library cannot write behind it
+    _copy(path, new, len(front))
     audio = File(new)
     if audio is None:
         raise NotWritten("the tags cannot be read")
@@ -106,6 +126,13 @@ def _tagged(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         audio.tags[f"CHAPTER{number:03}"] = f"{int(minutes) // 60:02}:{int(minutes) % 60:02}:{seconds:06.3f}"
         audio.tags[f"CHAPTER{number:03}NAME"] = title
     audio.save()
+    if front:
+        body = new.with_name(new.name + ".body")
+        os.replace(new, body)
+        try:
+            _copy(body, new, front=front)
+        finally:
+            body.unlink()
 
 
 def _mp4(path: Path, new: Path, chapters: Chapters, length: float) -> None:
@@ -146,9 +173,15 @@ def write(path: Path, chapters: Chapters, length: float) -> None:
         raise NotWritten(f"{kind} files cannot hold chapters")
     if shutil.disk_usage(path.parent).free < 1.2 * path.stat().st_size + 100_000_000:
         raise NotWritten("not enough free space for a copy")
+    audio = probe(path)
+    # How to write depends on what a file is, and names can be wrong.
+    writers = {"mp3": _mp3, "mov,mp4,m4a,3gp,3g2,mj2": _mp4, "ogg": _tagged, "flac": _tagged}
+    writer = writers.get(audio.container) if audio else None
+    if writer is None:
+        raise NotWritten("the file cannot be read")
     new = path.with_name(COPY + kind)
     try:
-        (_mp3 if kind == ".mp3" else _mp4 if kind in MP4_FILES else _tagged)(path, new, chapters, length)
+        writer(path, new, chapters, length)
         _check(new, chapters)
         if _sound(new) != _sound(path):
             raise NotWritten("the sound of the copy differs")

@@ -25,6 +25,7 @@ class Audio:
     codec: str = ""
     bitrate: int = 0
     channels: int = 1
+    container: str = ""     # what the file really is, whatever its name says
     tags: dict[str, str] = field(default_factory=dict)
     chapters: list[tuple[float, str]] = field(default_factory=list)
 
@@ -51,6 +52,7 @@ def probe(path: Path) -> Audio | None:
         return None
     return Audio(
         length=length,
+        container=data["format"].get("format_name", ""),
         codec=stream.get("codec_name", ""),
         bitrate=int(stream.get("bit_rate") or data["format"].get("bit_rate") or 0),
         channels=int(stream.get("channels") or 1),
