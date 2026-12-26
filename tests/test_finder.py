@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from conftest import save, silence, speech
+from conftest import RATE, save, silence, speech
 
 from chaptermaker import align, editions, finder, headings
 from chaptermaker.align import Heard, Placed
@@ -12,10 +12,10 @@ from chaptermaker.finder import Found, NotFound
 LENGTHS = [270, 380, 320, 290, 340, 260, 390, 300]          # seconds per chapter, 42 minutes together
 
 
-@pytest.fixture(scope="module")
-def spoken(tmp_path_factory):
-    """Eight chapters. The narrator reads every number, and there are many shorter pauses."""
-    parts, starts, at = [], [], 0.0
+def recording(folder, opening=()):
+    """Eight chapters after `opening`. The narrator reads every number, and there are many shorter pauses."""
+    parts, starts = list(opening), []
+    at = sum(len(part) for part in opening) / RATE
     for number, length in enumerate(LENGTHS, 1):
         starts.append(at)
         rest = length - 2.5
@@ -26,7 +26,33 @@ def spoken(tmp_path_factory):
             rest -= 50
         parts += [speech(rest), silence(2.5)]
         at += length
-    return save(tmp_path_factory.mktemp("book") / "book.wav", np.concatenate(parts)), starts
+    return save(folder / "book.wav", np.concatenate(parts)), starts
+
+
+@pytest.fixture(scope="module")
+def spoken(tmp_path_factory):
+    return recording(tmp_path_factory.mktemp("book"))
+
+
+@pytest.fixture(scope="module")
+def after_credits(tmp_path_factory):
+    return recording(tmp_path_factory.mktemp("credits"), [speech(12), silence(5)])
+
+
+@pytest.fixture(scope="module")
+def after_introduction(tmp_path_factory):
+    return recording(tmp_path_factory.mktemp("introduction"), [speech(10), silence(3), speech(60, 30), silence(2.5)])
+
+
+def hears(ears, change):
+    said = ears.text
+    ears.text = lambda samples: change(said(samples))
+
+
+def slower_edition(starts):
+    """Another narrator reads the same book more slowly, and the list begins with the credits."""
+    chapters = [(starts[0] * 1.12 + start * 1.12 + (index % 3) * 4, f"Chapter {index + 1}") for index, start in enumerate(np.subtract(starts, starts[0]))]
+    return Edition("audible", "B000000002", "A Book", (sum(LENGTHS) + starts[0]) * 1.12, [(0.0, "Opening Credits"), *chapters])
 
 
 def find(monkeypatch, path, ears, *found, book=Book("A Book", ["Somebody"])):
@@ -89,6 +115,31 @@ def test_another_narrator_needs_the_spoken_headings(monkeypatch, spoken, ears):
     assert "another recording" in found.how and starts_match(found, starts)
     ears.available = False
     assert isinstance(find(monkeypatch, path, ears, edition), NotFound)
+
+
+def test_another_narrator_may_say_only_the_number(monkeypatch, after_credits, ears):
+    path, starts = after_credits
+    hears(ears, lambda text: text.replace("Chapter ", ""))
+    found = find(monkeypatch, path, ears, slower_edition(starts))
+    assert "another recording" in found.how and starts_match(found, [0.0, *starts])
+    assert [title for _, title in found.chapters][:2] == ["Opening Credits", "Chapter 1"]
+
+
+def test_a_first_chapter_that_is_not_found_is_not_called_credits(monkeypatch, after_credits, ears):
+    path, starts = after_credits
+    hears(ears, lambda text: "and then they went home" if text.startswith("Chapter 1.") else text)
+    found = find(monkeypatch, path, ears, slower_edition(starts))
+    assert "another recording" in found.how and starts_match(found, [0.0, *starts[1:]])
+    assert [title for _, title in found.chapters][:2] == ["Chapter 1", "Chapter 2"]
+
+
+def test_a_first_chapter_that_follows_an_introduction_is_named_with_it(monkeypatch, after_introduction, ears):
+    path, starts = after_introduction
+    hears(ears, lambda text: text.replace("Chapter 30", "Introduction") if "Chapter 30." in text
+          else "and then they went home" if text.startswith("Chapter 1.") else text)
+    found = find(monkeypatch, path, ears)
+    assert starts_match(found, [0.0, *starts[1:]])
+    assert [title for _, title in found.chapters][:2] == ["Introduction and Chapter 1", "Chapter 2"]
 
 
 def test_spoken_numbers_are_enough(monkeypatch, spoken, ears):

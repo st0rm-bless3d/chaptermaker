@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -165,21 +165,26 @@ def _other_narrator(length: float, pauses: list[Pause], heard: dict[int, Heard],
         chosen = align.fit(edition, length, pauses, heard, same_recording=False)
         rest = [(chapter, pause) for chapter, pause in enumerate(chosen) if chapter]
         placed = [Placed(0.0, edition.chapters[0][1], None)]
-        confirmed, before = 0, None
+        confirmed, before, first = 0, 0, None      # counting from nothing, so "One" alone confirms chapter one
         for chapter, pause in rest:
             if pause is None or pause not in heard:
                 continue
             title, said = edition.chapters[chapter][1], heard[pause]
             number = said.heading.number if said.heading and said.heading.kind in ("chapter", "bare") else None
             agrees = align.title_agrees(title, said) >= 0.5 or (said.heading is not None and said.heading.kind != "bare") \
-                or (number is not None and before is not None and number == before + 1)
+                or number == before + 1
             before = number if number is not None else before
             confirmed += agrees
             if agrees:
+                first = first or chapter
                 placed.append(Placed(align.mark(pauses[pause]), title, pause))
         log.debug("%s %s with another narrator: %d of %d chapters confirmed", edition.source, edition.id, confirmed, len(rest))
         if len(rest) >= 4 and confirmed >= 0.85 * len(rest):
             placed = rename(placed, heard, "")
+            # Chapter one may follow no pause, under music or straight after the credits. It is then part of the first mark.
+            one = next((title for _, title in edition.chapters[1:first] if headings.title_number(title) == 1), None)
+            if one and headings.title_number(edition.chapters[0][1]) != 1:
+                placed[0] = replace(placed[0], title="Chapter 1" if headings.is_plain(one) else one)
             return Found([(item.time, item.title) for item in placed],
                          f"{edition.source} {edition.id}, another recording; the narrator confirms {confirmed} of {len(rest)} chapters")
     return None
@@ -227,7 +232,9 @@ def _from_headings(length: float, pauses: list[Pause], ear: _Ear) -> Found | Not
     order = sorted(marks)
     chapters = [(align.mark(pauses[index]), marks[index]) for index in order]
     if chapters[0][0] < 90:
-        chapters[0] = (0.0, chapters[0][1])
+        # An introduction and then straight to chapter two: chapter one is in there too.
+        alone = order[0] not in numbers and numbers.get(order[1]) == 2
+        chapters[0] = (0.0, chapters[0][1] + (" and Chapter 1" if alone else ""))
     else:
         chapters.insert(0, (0.0, "Chapter 1" if numbers.get(order[0]) == 2 else "Opening"))
     return Found(chapters, f"the narrator reads {len(numbers)} chapter numbers ({complete:.0%} of the count)")
