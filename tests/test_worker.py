@@ -214,3 +214,12 @@ def test_books_that_are_gone_are_forgotten_but_not_with_an_empty_mount(worker, l
     assert worker.store.get(BOOK)
     save(library / "New/Title/book.mp3", speech(30), "-b:a", "32k")
     assert worker.pending() == ["New/Title/book.mp3"] and worker.store.get(BOOK) is None
+
+
+def test_a_link_substituted_after_discovery_is_skipped(worker, library):
+    path, = worker.pending()
+    elsewhere = library.rename(library.with_name("old"))
+    library.mkdir()
+    (library / "Author").symlink_to(elsewhere / "Author")
+    assert worker.run(path) is None
+    assert probe(elsewhere / path).chapters == []

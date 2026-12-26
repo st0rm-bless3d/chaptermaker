@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import save, speech
 
 from chaptermaker import book
 
@@ -46,3 +47,23 @@ def test_descriptions_beat_tags_and_tags_beat_names(tmp_path):
     assert book.identify(path, tmp_path, tags) == book.Book("Opf Title", ["Opf Author"], None, "german")
     (path.parent / "metadata.json").write_text(json.dumps({"title": "Server Title", "authors": ["Server Author"], "language": "eng"}))
     assert book.identify(path, tmp_path, tags) == book.Book("Server Title", ["Server Author"], None, "english")
+
+
+def test_sidecars_must_be_regular_files_in_the_book_folder(tmp_path):
+    folder = tmp_path / "book"
+    folder.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text('{"title":"Unrelated title"}')
+    (folder / "metadata.json").symlink_to(outside)
+    picture = tmp_path / "image"
+    picture.write_bytes(b"\xff\xd8\xff")
+    (folder / "cover.jpg").symlink_to(picture)
+    assert book.identify(folder / "sound.mp3", tmp_path, {}).title == "book"
+    assert book.cover(folder) is None
+
+
+def test_a_playlist_is_not_an_audio_file(tmp_path):
+    save(tmp_path / "sound.mp3", speech(4))
+    playlist = tmp_path / "playlist.mp3"
+    playlist.write_text("ffconcat version 1.0\nfile sound.mp3\nduration 4\n")
+    assert book.probe(playlist) is None

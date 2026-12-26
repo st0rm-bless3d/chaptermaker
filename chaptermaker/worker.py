@@ -80,6 +80,8 @@ class Worker:
 
     def _run(self, path: str, again: bool) -> Row | None:
         started = time.monotonic()
+        if not book.inside(self.library / path, self.library):
+            return None
         loaded = self.torrents.progress(path) if self.torrents else None
         if loaded is not None and loaded < 1:
             return None                 # still downloading
@@ -142,6 +144,9 @@ class Worker:
         """Put the chapters where they are still missing, as far as file and server are ready for them."""
         path, todo = self.library / row.path, row.todo.split()
         if "file" in todo and self._free(row.path):
+            details = path.lstat()
+            if not book.inside(path, self.library) or (details.st_size, details.st_mtime_ns) != (row.size, row.modified):
+                raise write.NotWritten("the book changed while finding chapters")
             if self.mode == M4B and path.suffix.lower() not in write.MP4_FILES:
                 originals = self.originals / Path(row.path).parent if self.originals else None
                 path = write.convert(path, row.chapters, book.probe(path), originals)

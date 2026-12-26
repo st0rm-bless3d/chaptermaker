@@ -39,12 +39,31 @@ class Book:
     language: str = "english"
 
 
+def inside(path: Path, library: Path) -> bool:
+    """Check the path as supplied, including links in parent folders."""
+    if not path.is_relative_to(library):
+        return False
+    relative = path.relative_to(library)
+    return ".." not in relative.parts and Path(os.path.realpath(path)) == library.resolve() / relative
+
+
+def media_input(path: Path) -> list[str]:
+    """Give FFmpeg one local recording. A playlist can name other files or URLs."""
+    formats = "aac,ac3,aiff,asf,eac3,flac,matroska,mov,mp3,ogg,w64,wav"
+    return ["-protocol_whitelist", "file", "-format_whitelist", formats, "-i", str(path.absolute())]
+
+
 def probe(path: Path) -> Audio | None:
     """Length, format, tags and chapters of a file, or None when FFmpeg cannot read it."""
+    if path.is_symlink() or not path.is_file():
+        return None
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-select_streams", "a",
-         "-show_chapters", "-of", "json", str(path)],
-        capture_output=True, text=True, timeout=120)
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+         "stream=codec_name,channels,bit_rate:format=duration,format_name,bit_rate:format_tags:chapter=start_time:chapter_tags=title",
+         "-of", "json", *media_input(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    if result.returncode:
+        return None
     try:
         data = json.loads(result.stdout)
         stream = data["streams"][0]
@@ -81,21 +100,41 @@ def books(library: Path) -> dict[str, os.stat_result]:
         whole = len(audio) == 1 and not DISC.fullmatch(folder.name) and folder not in above and not any(
             parent in holding for parent in folder.parents if parent != library)
         for path in audio if folder == library or whole else []:
-            details = path.lstat()
+            try:
+                details = path.lstat()
+            except FileNotFoundError:
+                continue
             if stat.S_ISREG(details.st_mode):
                 result[str(path.relative_to(library))] = details
     return result
 
 
-def cover(folder: Path) -> Path | None:
-    return next((folder / name for name in COVERS if (folder / name).is_file()), None)
+def _sidecar(path: Path, limit: int = 4 << 20) -> bytes:
+    """Ignore links, pipes and oversized files supplied beside a book."""
+    try:
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as file:
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                data = file.read(limit + 1)
+                if len(data) <= limit:
+                    return data
+    except OSError:
+        pass
+    return b""
+
+
+def cover(folder: Path) -> bytes | None:
+    for name in COVERS:
+        picture = _sidecar(folder / name, 32 << 20)
+        if picture[:3] in (b"\xff\xd8\xff", b"\x89PN"):
+            return picture
+    return None
 
 
 def _from_audiobookshelf(folder: Path) -> Book | None:
     """Audiobookshelf writes metadata.json into every book folder."""
     try:
-        data = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(_sidecar(folder / "metadata.json"))
+    except (RecursionError, ValueError):
         return None
     if not isinstance(data, dict) or not data.get("title"):
         return None
@@ -108,8 +147,8 @@ def _from_opf(folder: Path) -> Book | None:
     space = "{http://purl.org/dc/elements/1.1/}"
     for path in sorted(folder.glob("*.opf")):
         try:
-            root = ET.fromstring(path.read_text(encoding="utf-8"))
-        except (OSError, ET.ParseError, UnicodeDecodeError):
+            root = ET.fromstring(_sidecar(path).decode("utf-8"))
+        except (ET.ParseError, UnicodeDecodeError):
             continue
         title = root.findtext(f".//{space}title")
         if title:

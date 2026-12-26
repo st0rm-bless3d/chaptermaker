@@ -18,6 +18,7 @@ On 223 single-file books: 147 of 159 books over three hours got chapters, and 10
 
 - Chaptermaker checks and flushes a private copy before replacing a file. It leaves books with multiple audio tracks alone.
 - M4B conversion keeps the source until the new file and any requested backup are on disk. It refuses an existing destination. After an interruption, both files may remain.
+- Scans and single-book commands skip symbolic links. FFmpeg reads local audio files and refuses playlists.
 
 ## Install
 

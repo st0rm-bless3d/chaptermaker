@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from chaptermaker.book import media_input
+
 RATE = 16000
 FRAME = RATE // 20              # 50 milliseconds
 QUIET_BELOW_SPEECH = 25         # decibels
@@ -35,7 +37,7 @@ class Pause:
 def _samples(path: Path, seconds: int = 60) -> Iterator[np.ndarray]:
     """The file as mono blocks of up to a minute."""
     # Large frames and no flushing: FFmpeg otherwise spends a third of its time on handing over tiny packets.
-    command = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0",
+    command = ["ffmpeg", "-v", "error", "-nostdin", *media_input(path), "-map", "0:a:0",
                "-af", f"asetnsamples=16384:p=0,aresample={RATE}:ochl=mono:osf=s16:filter_size=8:phase_shift=4:linear_interp=0",
                "-flush_packets", "0", "-f", "s16le", "-"]
     size = RATE * 2 * seconds

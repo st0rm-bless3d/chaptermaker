@@ -97,10 +97,10 @@ def _watch(worker: Worker, every: float) -> None:
 def _path(worker: Worker, text: str) -> str:
     """The audio file that somebody means with a folder or file name."""
     place = worker.library / text
-    files = [place]
-    if place.is_dir():
+    files = [place] if book.inside(place, worker.library) else []
+    if files and place.is_dir():
         files = [item for item in place.iterdir() if item.suffix.lower() in book.AUDIO and not item.name.startswith(".")]
-    if len(files) != 1 or not files[0].is_file() or not files[0].is_relative_to(worker.library):
+    if len(files) != 1 or files[0].is_symlink() or not files[0].is_file():
         sys.exit(f"{place} is not a book in one audio file.")
     return str(files[0].relative_to(worker.library))
 

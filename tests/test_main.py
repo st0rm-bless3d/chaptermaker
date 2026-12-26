@@ -89,3 +89,14 @@ def test_the_loop_reports_and_stops_cleanly(tmp_path):
     finally:
         loop.terminate()
     assert loop.wait(10) == 0
+
+
+@pytest.mark.parametrize("name", ["../elsewhere", "linked", "link.mp3"])
+def test_paths_cannot_leave_the_library(run, tmp_path, name):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    path = outside / "sound.mp3"
+    path.touch()
+    (tmp_path / "books/linked").symlink_to(outside)
+    (tmp_path / "books/link.mp3").symlink_to(path)
+    assert "not a book" in run("book", name)[0]

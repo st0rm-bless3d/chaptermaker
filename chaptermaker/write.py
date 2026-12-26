@@ -21,7 +21,7 @@ from mutagen import File, MutagenError
 from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 
-from chaptermaker.book import Audio, cover, probe
+from chaptermaker.book import Audio, cover, media_input, probe
 
 MP4_FILES = {".m4b", ".m4a"}
 TAGGED = {".opus", ".ogg", ".flac"}         # chapters are ordinary tags here
@@ -35,8 +35,8 @@ class NotWritten(Exception):
     """The requested change could not be completed."""
 
 
-def _ffmpeg(*arguments, text: str | None = None) -> str:
-    result = subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, arguments)],
+def _ffmpeg(path: Path, *arguments, text: str | None = None) -> str:
+    result = subprocess.run(["ffmpeg", "-v", "error", "-xerror", *media_input(path), *map(str, arguments)],
                             input=text or "", capture_output=True, text=True, errors="replace")
     if result.returncode:
         raise NotWritten((result.stderr.strip() or "FFmpeg failed").splitlines()[-1])
@@ -45,7 +45,7 @@ def _ffmpeg(*arguments, text: str | None = None) -> str:
 
 def _sound(path: Path) -> str:
     """A checksum of the audio, without tags and covers."""
-    return _ffmpeg("-i", path, "-map", "0:a:0", "-c", "copy", "-f", "md5", "-")
+    return _ffmpeg(path, "-map", "0:a:0", "-c", "copy", "-f", "md5", "-")
 
 
 def _ends(chapters: Chapters, length: float) -> list[float]:
@@ -144,7 +144,7 @@ def _tagged(path: Path, new: Path, chapters: Chapters, length: float) -> None:
 
 
 def _m4b(path: Path, new: Path, chapters: Chapters, length: float, *encode) -> None:
-    _ffmpeg("-i", path, "-f", "ffmetadata", "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "0",
+    _ffmpeg(path, "-f", "ffmetadata", "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "0",
             "-map_chapters", "1" if chapters else "-1", *encode, "-movflags", "+faststart", "-f", "ipod", new,
             text=_ffmetadata(chapters, length))
 
@@ -283,9 +283,8 @@ def convert(path: Path, chapters: Chapters, audio: Audio, originals: Path | None
 
 def _picture(path: Path) -> bytes | None:
     """The cover inside the file, or the one beside it."""
-    result = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:v:0", "-frames:v", "1",
+    result = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *media_input(path), "-map", "0:v:0", "-frames:v", "1",
                              "-c", "copy", "-f", "image2pipe", "-"], capture_output=True)
     if result.returncode == 0 and result.stdout[:3] in (b"\xff\xd8\xff", b"\x89PN"):
         return result.stdout
-    beside = cover(path.parent)
-    return beside.read_bytes() if beside and beside.read_bytes()[:3] in (b"\xff\xd8\xff", b"\x89PN") else None
+    return cover(path.parent)
