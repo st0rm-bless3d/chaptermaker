@@ -16,6 +16,7 @@ On 223 single-file books: 147 of 159 books over three hours got chapters, and 10
 
 ## Changes in 2.0.4
 
+- `list` reads the state database without loading audio libraries or mounting the books.
 - Chaptermaker writes audio and metrics in private temporary folders. It checks and flushes the audio before replacing the book. It leaves books with multiple audio tracks alone.
 - M4B conversion keeps the source until the new file and any requested backup are on disk. It refuses an existing destination. After an interruption, both files may remain.
 - Scans and single-book commands skip symbolic links. FFmpeg reads local audio files and refuses playlists.

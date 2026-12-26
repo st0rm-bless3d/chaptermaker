@@ -104,3 +104,12 @@ def test_paths_cannot_leave_the_library(run, tmp_path, name):
     (tmp_path / "books/linked").symlink_to(outside)
     (tmp_path / "books/link.mp3").symlink_to(path)
     assert "not a book" in run("book", name)[0]
+
+
+@pytest.mark.parametrize("command", ["--version", "list"])
+def test_summary_commands_do_not_load_audio_packages(tmp_path, command):
+    result = subprocess.run([sys.executable, "-S", "-m", "chaptermaker", command],
+                            env={"CHAPTERMAKER_STATE": str(tmp_path), "CHAPTERMAKER_LIBRARY": str(tmp_path)},
+                            capture_output=True, text=True)
+    assert result.returncode == 0
+    assert result.stdout.strip() == (main.VERSION if command == "--version" else "")

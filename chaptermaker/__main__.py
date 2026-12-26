@@ -12,28 +12,38 @@ import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from chaptermaker import VERSION, book
 from chaptermaker.services import Audiobookshelf, QBittorrent, Unavailable
-from chaptermaker.speech import Listener
 from chaptermaker.store import Row, Store
-from chaptermaker.worker import FILE, M4B, SERVER, Worker, words
-from chaptermaker.write import NotWritten
+
+if TYPE_CHECKING:
+    from chaptermaker.worker import Worker
 
 log = logging.getLogger("chaptermaker")
 PULSE = 60                      # seconds between two signs of life
 
 
+def _store(env) -> Store:
+    state = Path(env.get("CHAPTERMAKER_STATE", "/state"))
+    if not state.is_dir():
+        sys.exit(f"{state} does not exist. Mount the folder with chaptermaker's own data there.")
+    if not os.access(state, os.W_OK):
+        sys.exit(f"{state} is not writable for user {os.getuid()}.")
+    return Store(state / "chaptermaker.db")
+
+
 def _configure(env) -> Worker:
-    library, state = Path(env.get("CHAPTERMAKER_LIBRARY", "/audiobooks")), Path(env.get("CHAPTERMAKER_STATE", "/state"))
+    from chaptermaker.speech import Listener
+    from chaptermaker.worker import FILE, M4B, SERVER, Worker, words
+
+    library = Path(env.get("CHAPTERMAKER_LIBRARY", "/audiobooks"))
     mode = env.get("CHAPTERMAKER_WRITE") or FILE
     if mode not in (FILE, M4B, SERVER):
         sys.exit(f"CHAPTERMAKER_WRITE is {mode!r}. It can be {FILE}, {M4B} or {SERVER}.")
-    for folder, what in ((library, "the audiobooks"), (state, "chaptermaker's own data")):
-        if not folder.is_dir():
-            sys.exit(f"{folder} does not exist. Mount the folder with {what} there.")
-    if not os.access(state, os.W_OK):
-        sys.exit(f"{state} is not writable for user {os.getuid()}.")
+    if not library.is_dir():
+        sys.exit(f"{library} does not exist. Mount the folder with the audiobooks there.")
     url, token = env.get("AUDIOBOOKSHELF_URL"), env.get("AUDIOBOOKSHELF_TOKEN")
     if bool(url) != bool(token):
         sys.exit("Audiobookshelf needs both AUDIOBOOKSHELF_URL and AUDIOBOOKSHELF_TOKEN.")
@@ -42,7 +52,7 @@ def _configure(env) -> Worker:
     torrents = env.get("QBITTORRENT_URL")
     originals = env.get("CHAPTERMAKER_ORIGINALS")
     return Worker(
-        library, Store(state / "chaptermaker.db"),
+        library, _store(env),
         Listener(Path(env.get("CHAPTERMAKER_MODEL", "/opt/model")), int(env.get("CHAPTERMAKER_THREADS") or min(4, os.cpu_count() or 1))),
         server=Audiobookshelf(url, token) if url else None,
         torrents=QBittorrent(torrents, env.get("QBITTORRENT_USER", ""), env.get("QBITTORRENT_PASSWORD", "")) if torrents else None,
@@ -133,12 +143,14 @@ def main() -> None:
                         format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     # Unfinished copies are removed when the program is stopped.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    worker = _configure(env)
     if chosen.command == "list":
-        for row in worker.store.all().values():
+        for row in _store(env).all().values():
             if chosen.status in (None, row.status):
                 print(f"{row.status:18} {len(row.chapters) or '':>4}  {row.path}  ({row.note})")
         return
+    from chaptermaker.write import NotWritten
+
+    worker = _configure(env)
     try:
         if chosen.command == "undo":
             return worker.undo(_path(worker, chosen.path))
