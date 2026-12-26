@@ -113,6 +113,20 @@ def test_a_copy_that_sounds_different_is_thrown_away(tmp_path, monkeypatch):
     assert path.read_bytes() == before and len(list(tmp_path.iterdir())) == 1
 
 
+def test_long_titles_in_an_mp3(tmp_path):
+    path = save(tmp_path / "book.mp3", speech(40), "-b:a", "48k")
+    ID3().save(path, v2_version=4)
+    titles = ["Night has fully fallen by the time anybody leaves the house across the bay", "é" * 90, "The end"]
+    write.write(path, list(zip((0.0, 10.0, 20.0), titles)), 40)
+    assert times(path) == [(0.0, titles[0]), (10.0, "é" * 61 + "…"), (20.0, "The end")]
+
+
+def test_a_stated_length_that_is_too_short(tmp_path):
+    path = save(tmp_path / "book.m4b", speech(40), "-b:a", "48k", "-f", "ipod")
+    write.write(path, CHAPTERS, 5)
+    assert times(path) == CHAPTERS
+
+
 def test_many_chapters(tmp_path):
     path = save(tmp_path / "book.mp3", speech(310), "-b:a", "32k")
     chapters = [(float(number), f"Chapter {number}") for number in range(300)]

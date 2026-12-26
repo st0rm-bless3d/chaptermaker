@@ -45,7 +45,8 @@ def _sound(path: Path) -> str:
 
 
 def _ends(chapters: Chapters, length: float) -> list[float]:
-    return [start for start, _ in chapters[1:]] + [length]
+    # The length that an M4B states can be too short: 32 bits hold 27 hours.
+    return [start for start, _ in chapters[1:]] + [max(length, chapters[-1][0] + 1)] if chapters else []
 
 
 def _ffmetadata(chapters: Chapters, length: float) -> str:
@@ -58,6 +59,16 @@ def _ffmetadata(chapters: Chapters, length: float) -> str:
 
 def _syncsafe(number: int) -> bytes:
     return bytes(number >> shift & 0x7F for shift in (21, 14, 7, 0))
+
+
+def _title(title: str, version: int) -> bytes:
+    """A title frame's text. FFmpeg reads frames within frames only below 128 bytes in version 2.4."""
+    if version == 3:
+        return b"\1" + title.encode("utf-16") + b"\0\0"
+    text = title.encode()
+    if len(text) > 125:
+        text = text[:122].decode(errors="ignore").rstrip().encode() + "…".encode()
+    return b"\3" + text + b"\0"
 
 
 def _mp3(path: Path, new: Path, chapters: Chapters, length: float) -> None:
@@ -84,7 +95,7 @@ def _mp3(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         frames.append(frame(b"CTOC", b"toc\0\x03" + bytes([len(names[:255])]) + b"".join(names[:255])))
     for name, (start, title), end in zip(names, chapters, _ends(chapters, length)):
         times = b"".join(round(second * 1000).to_bytes(4, "big") for second in (start, end))
-        frames.append(frame(b"CHAP", name + times + b"\xff" * 8 + frame(b"TIT2", b"\1" + title.encode("utf-16") + b"\0\0")))
+        frames.append(frame(b"CHAP", name + times + b"\xff" * 8 + frame(b"TIT2", _title(title, version))))
     body = b"".join(frames)
     with open(path, "rb") as source, open(new, "wb") as copy:
         copy.write(b"ID3" + bytes([version, 0, 0]) + _syncsafe(len(body)) + body)

@@ -96,6 +96,8 @@ class Worker:
             row = replace(before) if known and before.chapters and not again else self.find(row, again)
             if known and before.chapters:
                 row.former = before.former
+                if before.status == FAILED and not again:
+                    row.note = "written on a later try"
             if row.chapters:
                 row = self._put(row)
         except Unavailable:
@@ -146,7 +148,8 @@ class Worker:
             else:
                 write.write(path, row.chapters, row.length)
             details = path.stat()
-            row = replace(row, path=str(path.relative_to(self.library)), size=details.st_size, modified=details.st_mtime_ns)
+            row = replace(row, path=str(path.relative_to(self.library)), size=details.st_size, modified=details.st_mtime_ns,
+                          length=book.probe(path).length)       # a wrong length in the old file is right in the copy
             todo.remove("file")
         if "server" in todo:
             try:
