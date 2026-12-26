@@ -76,6 +76,9 @@ def test_the_loop_reports_and_stops_cleanly(tmp_path):
     (tmp_path / "books").mkdir()
     env = os.environ | {"CHAPTERMAKER_LIBRARY": str(tmp_path / "books"), "CHAPTERMAKER_STATE": str(tmp_path / "state"),
                         "CHAPTERMAKER_METRICS": str(tmp_path / "chaptermaker.prom")}
+    other = tmp_path / "other"
+    other.write_text("unrelated")
+    (tmp_path / "chaptermaker.prom.new").symlink_to(other)
     loop = subprocess.Popen([sys.executable, "-m", "chaptermaker", "watch"], env=env)
     try:
         for _ in range(100):
@@ -85,6 +88,7 @@ def test_the_loop_reports_and_stops_cleanly(tmp_path):
         text = (tmp_path / "chaptermaker.prom").read_text()
         assert 'chaptermaker_books{status="done"} 0' in text and "chaptermaker_last_tick_timestamp_seconds" in text
         assert (tmp_path / "chaptermaker.prom").stat().st_mode & 0o777 == 0o644
+        assert other.read_text() == "unrelated"
         assert loop.poll() is None
     finally:
         loop.terminate()

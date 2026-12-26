@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from chaptermaker import VERSION, book
 from chaptermaker.services import Audiobookshelf, QBittorrent, Unavailable
@@ -66,10 +67,11 @@ def _pulse(store: Store, metrics: str | None) -> None:
         try:
             (store.file.parent / "heartbeat").touch()
             if metrics:
-                new = Path(metrics + ".new")
-                new.write_text(_metrics(store.counts()))
-                new.chmod(0o644)
-                new.replace(metrics)
+                with TemporaryDirectory(dir=Path(metrics).parent) as folder:
+                    new = Path(folder) / "metrics"
+                    new.write_text(_metrics(store.counts()))
+                    new.chmod(0o644)
+                    new.replace(metrics)
         except Exception as error:
             log.warning("no sign of life written: %s", error)
         time.sleep(PULSE)
