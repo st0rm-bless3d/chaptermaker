@@ -87,3 +87,11 @@ def test_no_answer_is_not_the_same_as_no_edition(monkeypatch):
     monkeypatch.setattr(editions, "_get", get)
     with pytest.raises(Unreachable):
         editions.find(Book("Dracula", ["Bram Stoker"]), 3600)
+
+
+def test_an_invalid_chapter_list_does_not_reach_the_writer(monkeypatch):
+    times = {"runtimeLengthMs": 3_600_000, "chapters": [
+        {"startOffsetMs": 0}, {"startOffsetMs": 1_800_000}, {"startOffsetMs": -1}]}
+    service(monkeypatch, [product("TEST", "Synthetic Rain", 60)], {"TEST": times})
+    with pytest.raises(Unreachable):
+        editions.find(Book("Synthetic Rain"), 3600)

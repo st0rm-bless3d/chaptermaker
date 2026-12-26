@@ -8,16 +8,16 @@ section of its public-domain recordings, which adds up to the same thing.
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 import re
-import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from itertools import pairwise
 
 from chaptermaker import VERSION
 from chaptermaker.book import Book
+from chaptermaker.services import Unavailable, call
 
 log = logging.getLogger(__name__)
 
@@ -54,14 +54,11 @@ def _get(url: str, **query):
         url += "?" + urllib.parse.urlencode(query)
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": f"chaptermaker/{VERSION}"})
     try:
-        with urllib.request.urlopen(request, timeout=20) as answer:
-            return json.load(answer)
-    except urllib.error.HTTPError as error:
+        return call(request, 20)
+    except Unavailable as error:
         if error.code in (400, 404):
             return None
-        raise Unreachable(f"{urllib.parse.urlsplit(url).netloc} answered {error.code}") from error
-    except (OSError, ValueError) as error:
-        raise Unreachable(f"{urllib.parse.urlsplit(url).netloc}: {error}") from error
+        raise Unreachable(str(error)) from error
 
 
 def _tokens(text: str) -> set[str]:
@@ -236,7 +233,11 @@ def find(book: Book, length: float) -> list[Edition]:
     editions, failures = [], []
     for source in (audible, librivox):
         try:
-            editions += source(book, length)
+            for edition in source(book, length):
+                if all(0 <= start < end <= edition.length for (start, _), (end, _) in pairwise(edition.chapters)):
+                    editions.append(edition)
+                else:
+                    failures.append(Unreachable(f"{edition.source} returned invalid chapter times"))
         except Unreachable as error:
             failures.append(error)
     if failures and not editions:

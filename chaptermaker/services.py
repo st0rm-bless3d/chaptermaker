@@ -7,10 +7,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 from http.cookiejar import CookieJar
 from pathlib import PurePosixPath
 
 KEEP_LIST = 3600                # seconds before an unknown book makes us read the list of books again
+MAX_REPLY = 64 << 20            # bytes, including a whole library or a catalogue of 500 books
 
 
 class Unavailable(Exception):
@@ -25,18 +27,29 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
     """The sign-in must not travel to another address."""
 
     def redirect_request(self, request, file, code, message, headers, address):
-        raise Unavailable(f"{request.host} redirects to {address}; please configure that address", code)
+        file.close()
+        raise Unavailable("The server redirects requests. Use its direct address.", code)
 
 
-def _open(opener: urllib.request.OpenerDirector, request: urllib.request.Request, seconds: int) -> bytes:
+def call(request: urllib.request.Request, seconds: int, opener=None):
+    """Read JSON on GET. For POST only the HTTP status matters."""
+    host = urllib.parse.urlsplit(request.full_url).netloc.rpartition("@")[2]
+    opener = opener or urllib.request.build_opener(_StayHere)
     try:
         with opener.open(request, timeout=seconds) as answer:
-            return answer.read()
+            if request.data is not None:
+                return
+            data = answer.read(MAX_REPLY + 1)
+            if len(data) > MAX_REPLY:
+                raise Unavailable(f"{host} reply too large")
+            if answer.length or answer.status == 206:
+                raise Unavailable(f"{host} reply incomplete")
+            return json.loads(data)
     except urllib.error.HTTPError as error:
-        path = urllib.parse.urlsplit(request.full_url).path
-        raise Unavailable(f"{request.host} answered {error.code} to {path}", error.code) from error
-    except OSError as error:
-        raise Unavailable(f"{request.host}: {error}") from error
+        error.close()
+        raise Unavailable(f"{host} answered {error.code}", error.code) from None
+    except (OSError, HTTPException, ValueError, RecursionError) as error:
+        raise Unavailable(f"{host}: {type(error).__name__}") from None
 
 
 def _upward(path: str) -> list[str]:
@@ -49,14 +62,12 @@ class Audiobookshelf:
     def __init__(self, url: str, token: str):
         self.url = url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-        self._opener = urllib.request.build_opener(_StayHere)
         self._books: dict[str, tuple[str, int]] = {}
         self._read: float | None = None
 
     def _call(self, path: str, body=None):
         request = urllib.request.Request(self.url + path, None if body is None else json.dumps(body).encode(), self._headers)
-        answer = _open(self._opener, request, 300)
-        return json.loads(answer) if answer[:1] in (b"{", b"[") else None
+        return call(request, 300)
 
     def _list(self) -> dict[str, tuple[str, int]]:
         """Number and count of chapters of every book, by its path."""
@@ -77,7 +88,10 @@ class Audiobookshelf:
             found = next((self._books[part] for part in _upward(path) if part in self._books), None)
             if found or again or self._read is not None and time.monotonic() - self._read < KEEP_LIST:
                 return found
-            self._books, self._read = self._list(), time.monotonic()
+            try:
+                self._books, self._read = self._list(), time.monotonic()
+            except (KeyError, TypeError, AttributeError):
+                raise Unavailable("Audiobookshelf returned an invalid library list") from None
 
     def chapters(self, path: str) -> int:
         """How many chapters the server shows for this book."""
@@ -111,8 +125,8 @@ class QBittorrent:
         self._sign_in = urllib.parse.urlencode({"username": user, "password": password}).encode() if user else None
         self._opener = urllib.request.build_opener(_StayHere, urllib.request.HTTPCookieProcessor(CookieJar()))
 
-    def _call(self, path: str, body: bytes | None = None) -> bytes:
-        return _open(self._opener, urllib.request.Request(self.url + path, body, {"Referer": self.url}), 30)
+    def _call(self, path: str, body: bytes | None = None):
+        return call(urllib.request.Request(self.url + path, body, {"Referer": self.url}), 30, self._opener)
 
     def progress(self, path: str) -> float | None:
         """How much of the torrent that uses this file is there, from 0 to 1. None when no torrent uses it."""
@@ -125,5 +139,9 @@ class QBittorrent:
             torrents = self._call("/api/v2/torrents/info")
         # The library may have another name over there, so only the ends of the paths are compared.
         ends = tuple("/" + part for part in _upward(path))
-        return min((torrent["progress"] for torrent in json.loads(torrents)
-                    if torrent.get("content_path", "").rstrip("/").endswith(ends)), default=None)
+        if not isinstance(torrents, list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("content_path"), str) or not item["content_path"]
+                or type(item.get("progress")) not in (int, float) or not 0 <= item["progress"] <= 1
+                for item in torrents):
+            raise Unavailable("qBittorrent returned an invalid torrent list")
+        return min((item["progress"] for item in torrents if item["content_path"].rstrip("/").endswith(ends)), default=None)

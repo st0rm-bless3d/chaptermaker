@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from chaptermaker import editions, services
 from chaptermaker.services import Audiobookshelf, QBittorrent, Unavailable
 
 
@@ -90,10 +91,27 @@ def test_books_are_matched_by_their_place_in_the_library(serve):
 def test_the_token_does_not_follow_a_redirect(serve):
     asked = []
     other = serve(lambda method, path, body, headers: asked.append(path) or {"libraries": []})
-    first = serve(lambda method, path, body, headers: (302, "", {"Location": other + "/api/libraries"}))
-    with pytest.raises(Unavailable, match="redirects"):
+    first = serve(lambda *args: (302, "", {"Location": other + "/api/libraries?state=private"}))
+    with pytest.raises(Unavailable, match="redirects") as error:
         Audiobookshelf(first, "secret").chapters("Loose.mp3")
-    assert not asked
+    assert not asked and "private" not in str(error.value)
+
+
+def test_catalogue_answers_are_bounded(serve, monkeypatch):
+    monkeypatch.setattr(services, "MAX_REPLY", 32)
+    with pytest.raises(editions.Unreachable, match="too large"):
+        editions._get(serve(lambda *args: {"books": ["x" * 32]}))
+
+
+@pytest.mark.parametrize("reply", [{}, "not JSON", [{"progress": 1}], (206, [], {}), (200, [], {"Content-Length": "3"})])
+def test_an_incomplete_list_does_not_clear_a_book_for_writing(serve, reply):
+    with pytest.raises(Unavailable):
+        QBittorrent(serve(lambda *args: reply)).progress("Loose.mp3")
+
+
+def test_a_bad_library_reply_is_retried(serve):
+    with pytest.raises(Unavailable):
+        Audiobookshelf(serve(lambda *args: "sign in"), "example").chapters("Loose.mp3")
 
 
 def test_torrents_are_found_after_signing_in(serve):
