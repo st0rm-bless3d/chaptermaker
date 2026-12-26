@@ -34,8 +34,9 @@ jobs:
 
   # Each platform is built on its own kind of processor and only gets a name once both are done.
   image:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     needs: test
-    strategy:
+    strategy: &platforms
       matrix:
         include:
           - platform: linux/amd64
@@ -46,8 +47,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-      packages: write
-    steps:
+    steps: &build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -83,8 +83,19 @@ jobs:
           path: digests/*
           retention-days: 1
 
+  push:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    strategy: *platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps: *build
+
   publish:
-    needs: image
+    needs: push
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

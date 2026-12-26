@@ -87,6 +87,8 @@ Title and author go to Audible's catalogue, [LibriVox](https://librivox.org) and
 
 ## Development
 
+Pull requests and branch builds have read-only access. Only version tags can publish images and releases.
+
 FFmpeg and Python: `pip install -r requirements.txt`, `python -m pytest`. Without Docker set `CHAPTERMAKER_LIBRARY`, `CHAPTERMAKER_STATE` and `CHAPTERMAKER_MODEL` (the unpacked [speech model](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2)), then `python -m chaptermaker scan`.
 
 ## License
