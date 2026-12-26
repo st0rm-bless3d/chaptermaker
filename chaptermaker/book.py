@@ -25,6 +25,7 @@ class Audio:
     codec: str = ""
     bitrate: int = 0
     channels: int = 1
+    tracks: int = 1
     container: str = ""     # what the file really is, whatever its name says
     tags: dict[str, str] = field(default_factory=dict)
     chapters: list[tuple[float, str]] = field(default_factory=list)
@@ -41,7 +42,7 @@ class Book:
 def probe(path: Path) -> Audio | None:
     """Length, format, tags and chapters of a file, or None when FFmpeg cannot read it."""
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-select_streams", "a:0",
+        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-select_streams", "a",
          "-show_chapters", "-of", "json", str(path)],
         capture_output=True, text=True, timeout=120)
     try:
@@ -51,7 +52,7 @@ def probe(path: Path) -> Audio | None:
     except (ValueError, KeyError, IndexError):
         return None
     return Audio(
-        length=length,
+        length=length, tracks=len(data["streams"]),
         container=data["format"].get("format_name", ""),
         codec=stream.get("codec_name", ""),
         bitrate=int(stream.get("bit_rate") or data["format"].get("bit_rate") or 0),

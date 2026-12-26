@@ -1,3 +1,6 @@
+import errno
+import os
+import stat
 import subprocess
 
 import numpy as np
@@ -144,3 +147,88 @@ def test_an_m4b_replaces_the_book_and_the_original_can_be_kept(tmp_path, jpeg, n
     with pytest.raises(write.NotWritten, match="exists"):
         write.convert(save(path, speech(40), *options), CHAPTERS, probe(path), None)
     assert path.exists() and np.isclose(probe(new).length, 40, atol=0.2)
+
+
+@pytest.mark.parametrize("name,options", [
+    ("book.mp3", []), ("book.m4b", ["-f", "ipod"]), ("book.m4a", []),
+    ("book.opus", []), ("book.ogg", ["-c:a", "libvorbis"]), ("book.flac", []), ("book.wav", [])])
+def test_full_disk_at_flush_keeps_the_source(tmp_path, name, options, monkeypatch):
+    path = save(tmp_path / name, speech(4), *options)
+    before = path.read_bytes()
+
+    def full(fd):
+        assert stat.S_ISREG(os.fstat(fd).st_mode)
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError, match="disk full"):
+        if name.endswith(".wav"):
+            write.convert(path, CHAPTERS[:1], probe(path), None)
+        else:
+            write.write(path, CHAPTERS[:1], 4)
+    assert path.read_bytes() == before and list(tmp_path.iterdir()) == [path]
+
+
+def test_conversion_keeps_source_until_the_new_name_is_durable(tmp_path, monkeypatch):
+    path = save(tmp_path / "book.wav", speech(4))
+    before = path.read_bytes()
+    target = path.with_suffix(".m4b")
+    sync = os.fsync
+
+    def interrupted(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and target.exists():
+            raise OSError("interrupted")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        write.convert(path, CHAPTERS[:1], probe(path), None)
+    assert path.read_bytes() == before and times(target) == CHAPTERS[:1]
+
+
+def test_existing_original_is_never_replaced(tmp_path):
+    path = save(tmp_path / "book.wav", speech(4))
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    previous = originals / path.name
+    previous.write_bytes(b"earlier recording")
+    with pytest.raises(write.NotWritten, match="exists"):
+        write.convert(path, CHAPTERS[:1], probe(path), originals)
+    assert previous.read_bytes() == b"earlier recording" and path.exists()
+    assert not path.with_suffix(".m4b").exists()
+
+
+def test_other_files_in_the_book_folder_are_left_alone(tmp_path):
+    path = save(tmp_path / "book.mp3", speech(4))
+    other = tmp_path / "other"
+    other.write_bytes(b"another file")
+    link = tmp_path / ".chaptermaker.mp3"
+    link.symlink_to(other)
+    write.write(path, CHAPTERS[:1], 4)
+    assert link.is_symlink() and other.read_bytes() == b"another file"
+
+
+def test_a_book_replaced_during_verification_is_kept(tmp_path, monkeypatch):
+    path = save(tmp_path / "book.mp3", speech(4))
+    replacement = save(tmp_path / "replacement.mp3", speech(5))
+    before = replacement.read_bytes()
+    sound = write._sound
+
+    def checked(file):
+        result = sound(file)
+        if file == path:
+            replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(write, "_sound", checked)
+    with pytest.raises(write.NotWritten, match="changed"):
+        write.write(path, CHAPTERS[:1], 4)
+    assert path.read_bytes() == before
+
+
+def test_another_audio_track_is_not_discarded(tmp_path):
+    path = save(tmp_path / "book.m4b", speech(4), "-map", "0:a", "-map", "0:a", "-f", "ipod")
+    before = path.read_bytes()
+    with pytest.raises(write.NotWritten, match="audio track"):
+        write.write(path, CHAPTERS[:1], 4)
+    assert path.read_bytes() == before

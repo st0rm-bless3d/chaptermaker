@@ -1,4 +1,4 @@
-"""Put chapters into an audio file. The sound itself is copied, never converted.
+"""Put chapters into an audio file. Only explicit M4B conversion may re-encode the sound.
 
 Every change is made to a copy beside the book. The copy takes the place of the book
 only after its sound has been compared with the original and its chapters read back.
@@ -6,12 +6,16 @@ only after its sound has been compared with the original and its chapters read b
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import re
 import shutil
+import stat
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from mutagen import File, MutagenError
 from mutagen.id3 import ID3, ID3NoHeaderError
@@ -22,13 +26,13 @@ from chaptermaker.book import Audio, cover, probe
 MP4_FILES = {".m4b", ".m4a"}
 TAGGED = {".opus", ".ogg", ".flac"}         # chapters are ordinary tags here
 HOLD_CHAPTERS = {".mp3"} | MP4_FILES | TAGGED
-COPY = ".chaptermaker"                      # hidden, so that media servers ignore it
+COPY = ".chaptermaker-"                     # hidden, so that media servers ignore it
 
 Chapters = list[tuple[float, str]]
 
 
 class NotWritten(Exception):
-    """The book stays as it was."""
+    """The requested change could not be completed."""
 
 
 def _ffmpeg(*arguments, text: str | None = None) -> str:
@@ -97,10 +101,7 @@ def _mp3(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         times = b"".join(round(second * 1000).to_bytes(4, "big") for second in (start, end))
         frames.append(frame(b"CHAP", name + times + b"\xff" * 8 + frame(b"TIT2", _title(title, version))))
     body = b"".join(frames)
-    with open(path, "rb") as source, open(new, "wb") as copy:
-        copy.write(b"ID3" + bytes([version, 0, 0]) + _syncsafe(len(body)) + body)
-        source.seek(sound)
-        shutil.copyfileobj(source, copy, 1 << 20)
+    _copy(path, new, sound, b"ID3" + bytes([version, 0, 0]) + _syncsafe(len(body)) + body)
 
 
 def _id3_in_front(path: Path) -> bytes:
@@ -138,18 +139,18 @@ def _tagged(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         audio.tags[f"CHAPTER{number:03}NAME"] = title
     audio.save()
     if front:
-        body = new.with_name(new.name + ".body")
-        os.replace(new, body)
-        try:
-            _copy(body, new, front=front)
-        finally:
-            body.unlink()
+        body = new.rename(new.with_suffix(".body"))
+        _copy(body, new, front=front)
+
+
+def _m4b(path: Path, new: Path, chapters: Chapters, length: float, *encode) -> None:
+    _ffmpeg("-i", path, "-f", "ffmetadata", "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "0",
+            "-map_chapters", "1" if chapters else "-1", *encode, "-movflags", "+faststart", "-f", "ipod", new,
+            text=_ffmetadata(chapters, length))
 
 
 def _mp4(path: Path, new: Path, chapters: Chapters, length: float) -> None:
-    _ffmpeg("-i", path, "-f", "ffmetadata", "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "0",
-            "-map_chapters", "1" if chapters else "-1", "-c", "copy", "-movflags", "+faststart", "-f", "ipod", new,
-            text=_ffmetadata(chapters, length))
+    _m4b(path, new, chapters, length, "-c", "copy")
     # FFmpeg drops some tags and the cover, so they come from the original.
     before, after = MP4(path), MP4(new)
     if before.tags is not None:
@@ -160,21 +161,86 @@ def _mp4(path: Path, new: Path, chapters: Chapters, length: float) -> None:
         after.save()
 
 
-def _check(new: Path, chapters: Chapters) -> None:
+def _check(new: Path, chapters: Chapters) -> Audio:
     written = probe(new)
     if written is None or len(written.chapters) != len(chapters) or any(
             abs(ours - theirs) > 0.1 for (ours, _), (theirs, _) in zip(chapters, written.chapters)):
         raise NotWritten("the chapters could not be read back")
+    return written
 
 
-def _replace(path: Path, new: Path, target: Path) -> None:
-    owner = path.stat()
-    os.chmod(new, owner.st_mode & 0o777)
+def _sync(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
     try:
-        os.chown(new, owner.st_uid, owner.st_gid)
-    except PermissionError:
-        pass                                # only root may give files away
-    os.replace(new, target)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _mkdir(folder: Path) -> None:
+    if not folder.is_dir():
+        _mkdir(folder.parent)
+        folder.mkdir(exist_ok=True)
+        _sync(folder.parent)
+
+
+def _keep(path: Path, backup: Path) -> None:
+    """Publish the original without overwriting another book, even across filesystems."""
+    _mkdir(backup.parent)
+    try:
+        os.link(path, backup)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        with TemporaryDirectory(dir=backup.parent, prefix=COPY) as folder:
+            copy = Path(folder) / path.name
+            shutil.copy2(path, copy)
+            _sync(copy)
+            os.link(copy, backup)
+    _sync(backup.parent)
+
+
+@contextmanager
+def _staged(path: Path, target: Path, audio: Audio, originals: Path | None = None):
+    """Only publish a complete, checked copy. Keep the source until a conversion is durable."""
+    if audio.tracks != 1:
+        raise NotWritten("the book must have one audio track")
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise NotWritten("the book is not a regular file")
+    backup = originals / path.name if originals else None
+    for name in (target if target != path else None, backup):
+        if name and os.path.lexists(name):
+            raise NotWritten(f"{name.name} exists already")
+
+    def unchanged():
+        now = path.lstat()
+        if not os.path.samestat(before, now) or (now.st_size, now.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            raise NotWritten("the book changed while the copy was being made")
+
+    with TemporaryDirectory(dir=path.parent, prefix=COPY) as folder:
+        new = Path(folder) / ("book" + target.suffix.lower())
+        try:
+            yield new
+        except MutagenError as error:
+            raise NotWritten(f"the tags cannot be written: {error}") from error
+        os.chmod(new, before.st_mode & 0o777)
+        try:
+            os.chown(new, before.st_uid, before.st_gid)
+        except PermissionError:
+            pass                            # only root may give files away
+        _sync(new)
+        unchanged()
+        if target == path:
+            os.replace(new, path)
+        else:
+            os.link(new, target)            # fails if another file arrived during conversion
+            _sync(target.parent)
+            if backup:
+                _keep(path, backup)
+            unchanged()
+            path.unlink()
+        _sync(path.parent)
 
 
 def write(path: Path, chapters: Chapters, length: float) -> None:
@@ -190,48 +256,28 @@ def write(path: Path, chapters: Chapters, length: float) -> None:
     writer = writers.get(audio.container) if audio else None
     if writer is None:
         raise NotWritten("the file cannot be read")
-    new = path.with_name(COPY + kind)
-    try:
+    with _staged(path, path, audio) as new:
         writer(path, new, chapters, length)
         _check(new, chapters)
         if _sound(new) != _sound(path):
             raise NotWritten("the sound of the copy differs")
-        _replace(path, new, path)
-    except MutagenError as error:
-        raise NotWritten(f"the tags cannot be written: {error}") from error
-    finally:
-        new.unlink(missing_ok=True)
 
 
 def convert(path: Path, chapters: Chapters, audio: Audio, originals: Path | None) -> Path:
     """Turn the book into an M4B with these chapters, for formats and players that need it."""
-    target, new = path.with_suffix(".m4b"), path.with_name(COPY + ".m4b")
-    if target.exists():
-        raise NotWritten(f"{target.name} exists already")
+    target = path.with_suffix(".m4b")
     rate = max(32_000, min(audio.bitrate or 128_000, 64_000 * min(audio.channels, 2)))
     encode = ["-c:a", "copy"] if audio.codec == "aac" else ["-c:a", "aac", "-aac_coder", "fast", "-b:a", rate, "-ac", min(audio.channels, 2)]
-    try:
-        _ffmpeg("-i", path, "-f", "ffmetadata", "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "0", "-map_chapters", "1",
-                *encode, "-movflags", "+faststart", "-f", "ipod", new, text=_ffmetadata(chapters, audio.length))
-        _check(new, chapters)
-        length = probe(new).length
-        if abs(length - audio.length) > 2 + 0.001 * audio.length:
-            raise NotWritten(f"the M4B is {length:.0f} seconds long instead of {audio.length:.0f}")
+    with _staged(path, target, audio, originals) as new:
+        _m4b(path, new, chapters, audio.length, *encode)
         picture = _picture(path)
         if picture:
             tags = MP4(new)
             tags["covr"] = [MP4Cover(picture, MP4Cover.FORMAT_PNG if picture[:4] == b"\x89PNG" else MP4Cover.FORMAT_JPEG)]
             tags.save()
-        _replace(path, new, target)
-    except MutagenError as error:
-        raise NotWritten(f"the tags cannot be written: {error}") from error
-    finally:
-        new.unlink(missing_ok=True)
-    if originals:
-        originals.mkdir(parents=True, exist_ok=True)
-        shutil.move(path, originals / path.name)
-    else:
-        path.unlink()
+        length = _check(new, chapters).length
+        if abs(length - audio.length) > 2 + 0.001 * audio.length:
+            raise NotWritten(f"the M4B is {length:.0f} seconds long instead of {audio.length:.0f}")
     return target
 
 

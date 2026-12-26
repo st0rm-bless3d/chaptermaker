@@ -14,6 +14,11 @@ Adds chapters to audiobooks that have none.
 
 On 223 single-file books: 147 of 159 books over three hours got chapters, and 10 of 64 shorter ones.
 
+## Changes in 2.0.4
+
+- Chaptermaker checks and flushes a private copy before replacing a file. It leaves books with multiple audio tracks alone.
+- M4B conversion keeps the source until the new file and any requested backup are on disk. It refuses an existing destination. After an interruption, both files may remain.
+
 ## Install
 
 ```yaml
@@ -68,7 +73,7 @@ $ docker compose run --rm chaptermaker book "Author/Title" --dry-run
 
 ## Limits
 
-- Single-file books only
+- Single-file books with one audio track. M4B conversion needs a filesystem that supports hard links.
 - Spoken headings in English only; published lists also for German, French, Italian, Spanish and Japanese
 
 About two minutes per ten-hour book on four older cores, 600 MB of memory, no graphics card.
