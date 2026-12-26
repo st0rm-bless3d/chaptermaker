@@ -186,6 +186,22 @@ def test_conversion_keeps_source_until_the_new_name_is_durable(tmp_path, monkeyp
     assert path.read_bytes() == before and times(target) == CHAPTERS[:1]
 
 
+def test_a_share_without_hard_links(tmp_path, monkeypatch):
+    def refused(*_):
+        raise OSError(errno.EPERM, "no hard links here")
+    monkeypatch.setattr(os, "link", refused)
+    new, target = tmp_path / "new", tmp_path / "book.m4b"
+    new.write_bytes(b"new")
+    write._name(new, target)
+    assert target.read_bytes() == b"new"
+    new.write_bytes(b"other")
+    with pytest.raises(FileExistsError):
+        write._name(new, target)
+    assert target.read_bytes() == b"new"
+    write._keep(target, tmp_path / "originals" / "book.m4b")
+    assert (tmp_path / "originals" / "book.m4b").read_bytes() == b"new"
+
+
 def test_existing_original_is_never_replaced(tmp_path):
     path = save(tmp_path / "book.wav", speech(4))
     originals = tmp_path / "originals"

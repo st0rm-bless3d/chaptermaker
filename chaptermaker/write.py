@@ -184,19 +184,31 @@ def _mkdir(folder: Path) -> None:
         _sync(folder.parent)
 
 
+def _name(new: Path, target: Path) -> None:
+    """Give a finished file its name, unless that name is taken."""
+    try:
+        os.link(new, target)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise
+        # Some network shares and USB disks know no hard links. Take the name first.
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.replace(new, target)
+
+
 def _keep(path: Path, backup: Path) -> None:
     """Publish the original without overwriting another book, even across filesystems."""
     _mkdir(backup.parent)
     try:
         os.link(path, backup)
     except OSError as error:
-        if error.errno != errno.EXDEV:
+        if error.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
             raise
         with TemporaryDirectory(dir=backup.parent, prefix=COPY) as folder:
             copy = Path(folder) / path.name
             shutil.copy2(path, copy)
             _sync(copy)
-            os.link(copy, backup)
+            _name(copy, backup)
     _sync(backup.parent)
 
 
@@ -234,7 +246,7 @@ def _staged(path: Path, target: Path, audio: Audio, originals: Path | None = Non
         if target == path:
             os.replace(new, path)
         else:
-            os.link(new, target)            # fails if another file arrived during conversion
+            _name(new, target)              # fails if another file arrived during conversion
             _sync(target.parent)
             if backup:
                 _keep(path, backup)

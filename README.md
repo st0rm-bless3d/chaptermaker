@@ -76,7 +76,7 @@ $ docker compose run --rm chaptermaker book "Author/Title" --dry-run
 
 ## Limits
 
-- Single-file books with one audio track. M4B conversion needs a filesystem that supports hard links.
+- Single-file books with one audio track
 - Spoken headings in English only; published lists also for German, French, Italian, Spanish and Japanese
 
 About two minutes per ten-hour book on four older cores, 600 MB of memory, no graphics card.
